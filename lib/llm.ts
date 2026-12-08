@@ -1,0 +1,103 @@
+import { GoogleGenAI } from "@google/genai";
+
+export type Img = { buf: Buffer; mime: string };
+const env = (k: string, d = "") => process.env[k] || d;
+const dataUrl = (i: Img) => `data:${i.mime};base64,${i.buf.toString("base64")}`;
+
+export function extractJson<T>(text: string): T {
+  const clean = (text || "").replace(/```json|```/g, "").trim();
+  try { return JSON.parse(clean) as T; } catch { /* fall through */ }
+  const m = clean.match(/[\[{][\s\S]*[\]}]/);
+  if (!m) throw new Error("No JSON in model reply");
+  return JSON.parse(m[0]) as T;
+}
+
+async function chat(url: string, key: string, model: string, prompt: string, images: Img[], headers: Record<string, string> = {}) {
+  const content = images.length
+    ? [{ type: "text", text: prompt }, ...images.map((i) => ({ type: "image_url", image_url: { url: dataUrl(i) } }))]
+    : prompt;
+  const res = await fetch(url, {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}`, ...headers },
+    body: JSON.stringify({ model, messages: [{ role: "user", content }], temperature: 0.3, max_tokens: 1800 }),
+  });
+  if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 160)}`);
+  const j = await res.json();
+  const text = j.choices?.[0]?.message?.content;
+  if (!text) throw new Error("Empty reply");
+  return text as string;
+}
+
+type Provider = { vision: boolean; ready: boolean; run: (prompt: string, images: Img[]) => Promise<string> };
+const providers = (): Record<string, Provider> => ({
+  gemini: {
+    vision: true, ready: !!env("GEMINI_API_KEY"),
+    run: async (prompt, images) => {
+      const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
+      const res = await ai.models.generateContent({
+        model: env("GEMINI_VISION_MODEL", "gemini-2.5-flash"),
+        contents: [{ role: "user", parts: [...images.map((i) => ({ inlineData: { mimeType: i.mime, data: i.buf.toString("base64") } })), { text: prompt }] }],
+        config: { responseMimeType: "application/json", temperature: 0.3 },
+      });
+      return res.text || "";
+    },
+  },
+  github: {
+    vision: true, ready: !!env("GITHUB_MODELS_TOKEN"),
+    run: (p, i) => chat("https://models.github.ai/inference/chat/completions", env("GITHUB_MODELS_TOKEN"), env("GITHUB_MODELS_MODEL", "openai/gpt-4o-mini"), p, i),
+  },
+  groq: {
+    vision: true, ready: !!env("GROQ_API_KEY"),
+    run: (p, i) => chat("https://api.groq.com/openai/v1/chat/completions", env("GROQ_API_KEY"),
+      i.length ? env("GROQ_VISION_MODEL", "meta-llama/llama-4-scout-17b-16e-instruct") : env("GROQ_TEXT_MODEL", "llama-3.3-70b-versatile"), p, i),
+  },
+  cerebras: {
+    vision: false, ready: !!env("CEREBRAS_API_KEY"),
+    run: (p, i) => chat("https://api.cerebras.ai/v1/chat/completions", env("CEREBRAS_API_KEY"), env("CEREBRAS_MODEL", "llama-3.3-70b"), p, i),
+  },
+  openrouter: {
+    vision: true, ready: !!env("OPENROUTER_API_KEY"),
+    run: (p, i) => chat("https://openrouter.ai/api/v1/chat/completions", env("OPENROUTER_API_KEY"),
+      i.length ? env("OPENROUTER_VISION_MODEL", "google/gemma-3-27b-it:free") : env("OPENROUTER_TEXT_MODEL", "meta-llama/llama-3.3-70b-instruct:free"), p, i),
+  },
+});
+
+/**
+ * Asks for JSON and tries each configured provider in order until one answers.
+ * Photo tasks: gemini → github → groq → openrouter.  Text-only tasks: cerebras → groq → gemini → github → openrouter.
+ * Override with LLM_VISION_ORDER / LLM_TEXT_ORDER (comma-separated names).
+ */
+export async function askJson<T>(prompt: string, images: Img[] = []): Promise<T> {
+  const order = (images.length
+    ? env("LLM_VISION_ORDER", "gemini,github,groq,openrouter")
+    : env("LLM_TEXT_ORDER", "cerebras,groq,gemini,github,openrouter")).split(",").map((s) => s.trim());
+  const all = providers();
+  const errors: string[] = [];
+  for (const name of order) {
+    const p = all[name];
+    if (!p || !p.ready || (images.length && !p.vision)) continue;
+    try { return extractJson<T>(await p.run(prompt, images)); }
+    catch (e: any) { errors.push(`${name}: ${e.message}`); console.warn(`[llm] ${name} failed:`, e.message); }
+  }
+  throw new Error(errors.length ? `All AI providers failed. ${errors.join(" | ")}` : "No AI provider key is configured.");
+}
+
+/** Image-generation fallback through OpenRouter (used only if Gemini fails or is missing). */
+export async function openRouterTryOn(images: Img[], prompt: string): Promise<Img> {
+  const key = env("OPENROUTER_API_KEY");
+  if (!key) throw new Error("No OPENROUTER_API_KEY set.");
+  const res = await fetch("https://openrouter.ai/api/v1/chat/completions", {
+    method: "POST",
+    headers: { "content-type": "application/json", authorization: `Bearer ${key}` },
+    body: JSON.stringify({
+      model: env("OPENROUTER_IMAGE_MODEL", "google/gemini-2.5-flash-image"),
+      modalities: ["image", "text"],
+      messages: [{ role: "user", content: [{ type: "text", text: prompt }, ...images.map((i) => ({ type: "image_url", image_url: { url: dataUrl(i) } }))] }],
+    }),
+  });
+  if (!res.ok) throw new Error(`OpenRouter ${res.status} ${(await res.text()).slice(0, 160)}`);
+  const url: string | undefined = (await res.json()).choices?.[0]?.message?.images?.[0]?.image_url?.url;
+  const m = url?.match(/^data:(.+?);base64,(.+)$/);
+  if (!m) throw new Error("OpenRouter returned no image.");
+  return { buf: Buffer.from(m[2], "base64"), mime: m[1] };
+}

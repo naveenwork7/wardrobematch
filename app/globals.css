@@ -1,0 +1,16 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+body { @apply bg-paper text-ink font-body antialiased; }
+h1, h2, h3 { @apply font-display; }
+:focus-visible { outline: 3px solid #4B2E83; outline-offset: 2px; }
+
+@layer components {
+  .btn { @apply inline-flex items-center justify-center gap-2 rounded-full bg-plum px-5 py-2.5 text-sm font-semibold text-white transition active:scale-95 disabled:opacity-50; }
+  .btn-ghost { @apply inline-flex items-center justify-center gap-2 rounded-full border border-mist bg-white px-4 py-2 text-sm font-medium text-ink transition active:scale-95 disabled:opacity-50; }
+  .field { @apply w-full rounded-xl border border-mist bg-white px-3 py-2 text-sm; }
+  .chip { @apply rounded-full border border-mist bg-white px-3.5 py-1.5 text-sm; }
+  .chip-on { @apply border-plum bg-plum text-white; }
+}
+@media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; } }
