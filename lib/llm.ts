@@ -35,7 +35,7 @@ const providers = (): Record<string, Provider> => ({
     run: async (prompt, images) => {
       const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
       const res = await ai.models.generateContent({
-        model: env("GEMINI_VISION_MODEL", "gemini-2.5-flash"),
+        model: env("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite"),
         contents: [{ role: "user", parts: [...images.map((i) => ({ inlineData: { mimeType: i.mime, data: i.buf.toString("base64") } })), { text: prompt }] }],
         config: { responseMimeType: "application/json", temperature: 0.3 },
       });
@@ -70,13 +70,13 @@ const providers = (): Record<string, Provider> => ({
 export async function askJson<T>(prompt: string, images: Img[] = []): Promise<T> {
   const order = (images.length
     ? env("LLM_VISION_ORDER", "gemini,github,groq,openrouter")
-    : env("LLM_TEXT_ORDER", "cerebras,groq,gemini,github,openrouter")).split(",").map((s) => s.trim());
+    : env("LLM_TEXT_ORDER", "gemini,cerebras,groq,github,openrouter")).split(",").map((s) => s.trim());
   const all = providers();
   const errors: string[] = [];
   for (const name of order) {
     const p = all[name];
     if (!p || !p.ready || (images.length && !p.vision)) continue;
-       for (let attempt = 1; attempt <= 3; attempt++) {
+    for (let attempt = 1; attempt <= 3; attempt++) {
       try { return extractJson<T>(await p.run(prompt, images)); }
       catch (e: any) {
         console.warn(`[llm] ${name} failed (try ${attempt}):`, e.message);
@@ -84,7 +84,7 @@ export async function askJson<T>(prompt: string, images: Img[] = []): Promise<T>
           await new Promise((r) => setTimeout(r, 2000 * attempt));
           continue;
         }
-        errors.push(`${name}: ${e.message}`);
+        errors.push(`${name}: ${String(e.message).slice(0, 160)}`);
         break;
       }
     }

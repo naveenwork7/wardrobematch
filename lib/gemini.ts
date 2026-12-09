@@ -1,8 +1,9 @@
 import { GoogleGenAI } from "@google/genai";
 import { askJson, openRouterTryOn } from "./llm";
+import { hfTryOn } from "./hf";
 
 const ai = () => new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
-const IMAGE = () => process.env.GEMINI_IMAGE_MODEL || "gemini-2.5-flash-image";
+const IMAGE = () => process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image";
 
 type Img = { buf: Buffer; mime: string };
 const part = (i: Img) => ({ inlineData: { mimeType: i.mime, data: i.buf.toString("base64") } });
@@ -57,22 +58,50 @@ Return ONLY JSON array: [{"id","note"}]. Outfits: ${JSON.stringify(outfits)}` },
   return Object.fromEntries(out.map((o) => [o.id, o.note]));
 }
 
-export async function generateTryOn(person: Img, garments: { img: Img; label: string }[], variation = 0) {
+export type TryOnResult = Img & { note?: string };
+
+export async function generateTryOn(
+  person: Img,
+  garments: { img: Img; label: string; category: string }[],
+  variation = 0
+): Promise<TryOnResult> {
   const list = garments.map((g, i) => `Garment ${i + 1}: ${g.label}`).join("\n");
   const prompt = `Create a realistic photo of the person in the first image wearing the garments shown in the following images.
 ${list}
 Rules: keep the person's face, hair, skin tone, pose and body proportions exactly the same. Keep each garment's exact color, pattern and fit. Natural lighting, clean neutral background, full outfit visible.${variation ? ` Variation #${variation}: slightly change styling (e.g. sleeves rolled, tucked or untucked).` : ""}`;
   const imgs = [person, ...garments.map((g) => g.img)];
-  if (process.env.GEMINI_API_KEY) {
-    try {
+
+  const steps: Record<string, () => Promise<TryOnResult>> = {
+    gemini: async () => {
+      if (!process.env.GEMINI_API_KEY) throw new Error("no GEMINI_API_KEY");
       const res = await ai().models.generateContent({
         model: IMAGE(),
         contents: [{ role: "user", parts: [...imgs.map(part), { text: prompt }] }],
       });
       const hit = (res.candidates?.[0]?.content?.parts || []).find((p: any) => p.inlineData?.data);
-      if (hit) return { buf: Buffer.from(hit.inlineData!.data!, "base64"), mime: hit.inlineData!.mimeType || "image/png" };
-    } catch (e: any) { console.warn("[tryon] gemini failed:", e.message); }
+      if (!hit) throw new Error("Gemini returned no image");
+      return { buf: Buffer.from(hit.inlineData!.data!, "base64"), mime: hit.inlineData!.mimeType || "image/png" };
+    },
+    huggingface: async () => {
+      const top = garments.find((g) => ["shirt", "t-shirt", "dress", "outerwear"].includes(g.category));
+      if (!top) throw new Error("the free model needs a shirt, t-shirt, dress or jacket in the outfit");
+      const out = await hfTryOn(person, top.img, top.label);
+      const skipped = garments.filter((g) => g !== top).length;
+      return { ...out, note: `Made with the free try-on model: it dresses your upper body only${skipped ? ", so the other pieces are not shown" : ""}.` };
+    },
+    openrouter: async () => openRouterTryOn(imgs, prompt),
+  };
+
+  const order = (process.env.TRYON_ORDER || "gemini,huggingface,openrouter").split(",").map((s) => s.trim());
+  const errors: string[] = [];
+  for (const name of order) {
+    if (!steps[name]) continue;
+    try { return await steps[name](); }
+    catch (e: any) {
+      const msg = String(e.message).slice(0, 220);
+      console.warn(`[tryon] ${name} failed:`, e.message);
+      errors.push(`${name}: ${msg}`);
+    }
   }
-  try { return await openRouterTryOn(imgs, prompt); }
-  catch (e: any) { throw new Error(`Try-on image generation failed. ${e.message}`); }
+  throw new Error(`Try-on failed. ${errors.join(" | ")}`);
 }

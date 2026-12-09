@@ -19,12 +19,13 @@ export async function POST(req: Request) {
     const garments = await Promise.all(items.map(async (it) => ({
       img: await downloadImage(req, it.image_path),
       label: `${it.name || it.category} (${it.primary_color || ""} ${it.category})`,
+      category: it.category,
     })));
     const out = await generateTryOn(person, garments, variation);
     const path = await uploadImage(req, uid, "looks", out.buf, out.mime);
     const { data: look, error } = await db(req).from("wm_looks").insert({ user_id: uid, image_path: path, item_ids: itemIds, occasion }).select().single();
     if (error) throw new Error(error.message);
     const [l] = await signUrls(req, [look], ["image_path"]);
-    return Response.json({ look: l });
+    return Response.json({ look: l, note: out.note || null });
   } catch (e: any) { return fail(e.message); }
 }

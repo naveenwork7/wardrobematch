@@ -11,6 +11,7 @@ function Studio() {
   const [items, setItems] = useState<Item[]>([]);
   const [sel, setSel] = useState<string[]>((params.get("items") || "").split(",").filter(Boolean));
   const [look, setLook] = useState<Look | null>(null);
+  const [note, setNote] = useState("");
   const [variation, setVariation] = useState(0);
   const [busy, setBusy] = useState(false); const [err, setErr] = useState("");
 
@@ -19,7 +20,10 @@ function Studio() {
 
   async function generate(v: number) {
     setBusy(true); setErr(""); setVariation(v);
-    try { setLook((await api<{ look: Look }>("/api/tryon", { method: "POST", body: JSON.stringify({ itemIds: sel, occasion: params.get("occasion"), variation: v }) })).look); }
+    try {
+      const r = await api<{ look: Look; note: string | null }>("/api/tryon", { method: "POST", body: JSON.stringify({ itemIds: sel, occasion: params.get("occasion"), variation: v }) });
+      setLook(r.look); setNote(r.note || "");
+    }
     catch (e: any) { setErr(e.message); } finally { setBusy(false); }
   }
   async function favorite() {
@@ -60,6 +64,7 @@ function Studio() {
             <button className="btn-ghost" onClick={download}>Download</button>
             <button className="btn-ghost" onClick={() => generate(variation + 1)}>Regenerate</button>
           </div>
+          {note && <p className="rounded-xl bg-plum-soft px-3 py-2 text-xs">{note}</p>}
           <p className="text-xs text-ink/50">Every look is kept in Saved looks. Favorites are pinned to the top.</p>
         </section>
       )}

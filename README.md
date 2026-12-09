@@ -34,6 +34,12 @@ git push -u origin main
 - Try-on image: Gemini, then OpenRouter. Only image-capable models can do this; Groq, Cerebras and GitHub Models cannot.
 - Free-tier model names change often. If a provider keeps failing, check the Render logs (`[llm] ... failed`) and set its model env var (see `.env.example`).
 
+## Free try-on (Hugging Face)
+Image generation is paid on Gemini and OpenRouter, so the app can fall back to the free open-source IDM-VTON model on Hugging Face.
+1. Create a free account at huggingface.co and make a token (Settings → Access Tokens, "Read").
+2. Add `HF_TOKEN` in Render. To use the free model first, also add `TRYON_ORDER` = `huggingface,gemini,openrouter`.
+3. Limits: dresses the upper body only (one garment), can queue or fail when the shared GPU is busy, non-commercial licence.
+
 ## How it works
 - Browser resizes photos (max 1280 px JPEG), then sends them with the Supabase access token to `/api/*`.
 - API routes verify the token, store images in the private bucket, and call Gemini. Keys never reach the browser.
