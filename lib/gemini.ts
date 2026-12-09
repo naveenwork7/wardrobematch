@@ -1,6 +1,6 @@
 import { GoogleGenAI } from "@google/genai";
 import { askJson, openRouterTryOn } from "./llm";
-import { hfTryOn } from "./hf";
+import { hfTryOn, ootdTryOn } from "./hf";
 
 const ai = () => new GoogleGenAI({ apiKey: process.env.GEMINI_API_KEY! });
 const IMAGE = () => process.env.GEMINI_IMAGE_MODEL || "gemini-3.1-flash-image";
@@ -83,11 +83,25 @@ Rules: keep the person's face, hair, skin tone, pose and body proportions exactl
       return { buf: Buffer.from(hit.inlineData!.data!, "base64"), mime: hit.inlineData!.mimeType || "image/png" };
     },
     huggingface: async () => {
-      const top = garments.find((g) => ["shirt", "t-shirt", "dress", "outerwear"].includes(g.category));
-      if (!top) throw new Error("the free model needs a shirt, t-shirt, dress or jacket in the outfit");
-      const out = await hfTryOn(person, top.img, top.label);
-      const skipped = garments.filter((g) => g !== top).length;
-      return { ...out, note: `Made with the free try-on model: it dresses your upper body only${skipped ? ", so the other pieces are not shown" : ""}.` };
+      const tops = garments.find((g) => ["shirt", "t-shirt", "outerwear"].includes(g.category));
+      const bottom = garments.find((g) => ["pants", "shorts"].includes(g.category));
+      const dress = garments.find((g) => g.category === "dress");
+      let cur = person; let done: string[] = []; const failed: string[] = [];
+      const step = async (name: string, fn: () => Promise<Img>) => {
+        try { cur = await fn(); done.push(name); } catch (e: any) { failed.push(name); console.warn(`[tryon] free ${name} step failed:`, e.message); }
+      };
+      if (dress) {
+        await step("dress", () => ootdTryOn(cur, dress.img, "Dress"));
+        if (!done.length && tops) await step("top", () => hfTryOn(cur, tops.img, tops.label));
+      } else {
+        if (tops) await step("top", async () => { try { return await hfTryOn(cur, tops.img, tops.label); } catch { return ootdTryOn(cur, tops.img, "Upper-body"); } });
+        if (bottom) await step("bottom", () => ootdTryOn(cur, bottom.img, "Lower-body"));
+      }
+      if (!done.length) throw new Error("the free try-on models are busy or unavailable right now");
+      const note = failed.length
+        ? `Made with the free try-on model. These pieces could not be added this time: ${failed.join(", ")}. Try Regenerate in a minute.`
+        : "Made with the free try-on model. Quality is lower than the paid option; Regenerate for another attempt.";
+      return { ...cur, note };
     },
     openrouter: async () => openRouterTryOn(imgs, prompt),
   };

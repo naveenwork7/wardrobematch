@@ -54,7 +54,7 @@ function Studio() {
         {!items.length && <p className="text-sm text-ink/60">Upload clothes in your wardrobe first.</p>}
       </section>
       <button className="btn w-full" disabled={!sel.length || busy} onClick={() => generate(0)}>{busy ? "Generating…" : "Try it on"}</button>
-      {busy && <Spinner label="Creating your look. This can take up to a minute." />}
+      {busy && <Spinner label="Creating your look. The free model can take a few minutes." />}
       <ErrorNote msg={err} />
       {look && !busy && (
         <section className="space-y-3">
