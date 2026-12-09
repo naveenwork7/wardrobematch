@@ -76,8 +76,18 @@ export async function askJson<T>(prompt: string, images: Img[] = []): Promise<T>
   for (const name of order) {
     const p = all[name];
     if (!p || !p.ready || (images.length && !p.vision)) continue;
-    try { return extractJson<T>(await p.run(prompt, images)); }
-    catch (e: any) { errors.push(`${name}: ${e.message}`); console.warn(`[llm] ${name} failed:`, e.message); }
+       for (let attempt = 1; attempt <= 3; attempt++) {
+      try { return extractJson<T>(await p.run(prompt, images)); }
+      catch (e: any) {
+        console.warn(`[llm] ${name} failed (try ${attempt}):`, e.message);
+        if (attempt < 3 && /503|429|UNAVAILABLE|high demand/i.test(e.message)) {
+          await new Promise((r) => setTimeout(r, 2000 * attempt));
+          continue;
+        }
+        errors.push(`${name}: ${e.message}`);
+        break;
+      }
+    }
   }
   throw new Error(errors.length ? `All AI providers failed. ${errors.join(" | ")}` : "No AI provider key is configured.");
 }
