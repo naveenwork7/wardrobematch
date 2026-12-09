@@ -2,6 +2,8 @@ import { GoogleGenAI } from "@google/genai";
 
 export type Img = { buf: Buffer; mime: string };
 const env = (k: string, d = "") => process.env[k] || d;
+const withTimeout = <T,>(p: Promise<T>, ms: number): Promise<T> =>
+  Promise.race([p, new Promise<T>((_, rej) => setTimeout(() => rej(new Error(`timed out after ${ms / 1000}s`)), ms))]);
 const dataUrl = (i: Img) => `data:${i.mime};base64,${i.buf.toString("base64")}`;
 
 export function extractJson<T>(text: string): T {
@@ -20,6 +22,7 @@ async function chat(url: string, key: string, model: string, prompt: string, ima
     method: "POST",
     headers: { "content-type": "application/json", authorization: `Bearer ${key}`, ...headers },
     body: JSON.stringify({ model, messages: [{ role: "user", content }], temperature: 0.3, max_tokens: 1800 }),
+    signal: AbortSignal.timeout(25000),
   });
   if (!res.ok) throw new Error(`${res.status} ${(await res.text()).slice(0, 160)}`);
   const j = await res.json();
@@ -34,11 +37,11 @@ const providers = (): Record<string, Provider> => ({
     vision: true, ready: !!env("GEMINI_API_KEY"),
     run: async (prompt, images) => {
       const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
-      const res = await ai.models.generateContent({
+      const res = await withTimeout(ai.models.generateContent({
         model: env("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite"),
         contents: [{ role: "user", parts: [...images.map((i) => ({ inlineData: { mimeType: i.mime, data: i.buf.toString("base64") } })), { text: prompt }] }],
         config: { responseMimeType: "application/json", temperature: 0.3 },
-      });
+      }), 25000);
       return res.text || "";
     },
   },
@@ -73,14 +76,16 @@ export async function askJson<T>(prompt: string, images: Img[] = []): Promise<T>
     : env("LLM_TEXT_ORDER", "gemini,cerebras,groq,github,openrouter")).split(",").map((s) => s.trim());
   const all = providers();
   const errors: string[] = [];
+  const deadline = Date.now() + 50000; // never keep the user waiting more than ~50 s
   for (const name of order) {
+    if (Date.now() > deadline) { errors.push("time budget used up"); break; }
     const p = all[name];
     if (!p || !p.ready || (images.length && !p.vision)) continue;
     for (let attempt = 1; attempt <= 3; attempt++) {
       try { return extractJson<T>(await p.run(prompt, images)); }
       catch (e: any) {
         console.warn(`[llm] ${name} failed (try ${attempt}):`, e.message);
-        if (attempt < 3 && /503|429|UNAVAILABLE|high demand/i.test(e.message)) {
+        if (attempt < 3 && Date.now() < deadline && /503|429|UNAVAILABLE|high demand/i.test(e.message)) {
           await new Promise((r) => setTimeout(r, 2000 * attempt));
           continue;
         }

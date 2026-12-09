@@ -11,7 +11,9 @@ export async function api<T = any>(path: string, init: RequestInit = {}): Promis
   const headers = new Headers(init.headers);
   if (data.session) headers.set("authorization", `Bearer ${data.session.access_token}`);
   if (init.body && !(init.body instanceof FormData)) headers.set("content-type", "application/json");
-  const res = await fetch(path, { ...init, headers });
+  let res: Response;
+  try { res = await fetch(path, { ...init, headers, signal: AbortSignal.timeout(170000) }); }
+  catch (e: any) { throw new Error(e?.name === "TimeoutError" ? "That took too long. Please try again." : "Could not reach the server. Check your connection and try again."); }
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `Request failed (${res.status})`);
   return body as T;
