@@ -57,7 +57,7 @@ const occasionFit = (it: Item, occasion: string) => {
   return i === 0 ? 1 : i > 0 ? 0.75 : 0.35;
 };
 
-export function matchOutfits(items: Item[], good: Swatch[], avoid: Swatch[], occasion: string) {
+export function matchOutfits(items: Item[], good: Swatch[], avoid: Swatch[], occasion: string, shuffle = 0) {
   const tops = items.filter((i) => ["shirt", "t-shirt"].includes(i.category));
   const bottoms = items.filter((i) => ["pants", "shorts"].includes(i.category));
   const dresses = items.filter((i) => i.category === "dress");
@@ -84,7 +84,23 @@ export function matchOutfits(items: Item[], good: Swatch[], avoid: Swatch[], occ
     if (busy) reasons.push("Two patterns can compete; keep accessories simple");
     outfits.push({ id: `${t.id}+${b.id}`, items: [t, b], score, reasons });
   }
+  // "Show different options": small random nudge so close scores swap places
+  if (shuffle > 0) for (const o of outfits) o.score = Math.max(0, o.score + (Math.random() - 0.5) * 0.14);
   outfits.sort((a, b) => b.score - a.score);
+
+  // Variety: stop one favourite piece from appearing in every suggestion.
+  const catCount = (cat: string) => items.filter((i) => i.category === cat).length;
+  const cap = (i: Item) => Math.max(2, Math.ceil(10 / Math.max(1, catCount(i.category))));
+  const used = new Map<string, number>();
+  const picked: Outfit[] = [];
+  const rest: Outfit[] = [];
+  for (const o of outfits) {
+    if (picked.length < 10 && o.items.every((i) => (used.get(i.id) || 0) < cap(i))) {
+      picked.push(o); o.items.forEach((i) => used.set(i.id, (used.get(i.id) || 0) + 1));
+    } else rest.push(o);
+  }
+  while (picked.length < 6 && rest.length) picked.push(rest.shift()!);
+  picked.sort((a, b) => b.score - a.score);
 
   // What's missing, with color suggestions drawn from the palette
   let missing: { need: string; suggestions: Swatch[] } | null = null;
@@ -97,5 +113,5 @@ export function matchOutfits(items: Item[], good: Swatch[], avoid: Swatch[], occ
   else if (!dresses.length && bottoms.length && !tops.length) missing = { need: "shirts or t-shirts", suggestions: pick(false) };
   else if (!items.length) missing = { need: "clothes", suggestions: [] };
 
-  return { outfits: outfits.slice(0, 8).map((o) => ({ ...o, score: Math.round(o.score * 100) })), missing };
+  return { outfits: picked.map((o) => ({ ...o, score: Math.round(o.score * 100) })), missing };
 }
