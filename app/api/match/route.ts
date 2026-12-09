@@ -18,7 +18,7 @@ export async function POST(req: Request) {
     const { outfits, missing } = matchOutfits(signed as any, profile.flattering_colors, profile.avoid_colors || [], occasion, shuffle);
 
     let notes: Record<string, string> = {};
-    if (outfits.length) {
+    if (outfits.length && shuffle === 0) { // AI notes only on the first run; "different options" uses rule-based notes to save quota
       try {
         notes = await explainOutfits(profile, outfits.slice(0, 10).map((o) => ({
           id: o.id, occasion,

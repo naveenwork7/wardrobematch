@@ -35,14 +35,27 @@ type Provider = { vision: boolean; ready: boolean; run: (prompt: string, images:
 const providers = (): Record<string, Provider> => ({
   gemini: {
     vision: true, ready: !!env("GEMINI_API_KEY"),
+    // Each Gemini/Gemma model has its OWN free daily quota, so try several in turn.
     run: async (prompt, images) => {
       const ai = new GoogleGenAI({ apiKey: env("GEMINI_API_KEY") });
-      const res = await withTimeout(ai.models.generateContent({
-        model: env("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite"),
-        contents: [{ role: "user", parts: [...images.map((i) => ({ inlineData: { mimeType: i.mime, data: i.buf.toString("base64") } })), { text: prompt }] }],
-        config: { responseMimeType: "application/json", temperature: 0.3 },
-      }), 25000);
-      return res.text || "";
+      const models = env("GEMINI_VISION_MODEL", "gemini-3.5-flash-lite,gemma-3-27b-it").split(",").map((m) => m.trim()).filter(Boolean);
+      let last: any;
+      for (const model of models) {
+        try {
+          const res = await withTimeout(ai.models.generateContent({
+            model,
+            contents: [{ role: "user", parts: [...images.map((i) => ({ inlineData: { mimeType: i.mime, data: i.buf.toString("base64") } })), { text: prompt }] }],
+            // Gemma models do not support JSON mode; extractJson() copes with plain text.
+            config: model.startsWith("gemma") ? { temperature: 0.3 } : { responseMimeType: "application/json", temperature: 0.3 },
+          }), 25000);
+          return res.text || "";
+        } catch (e: any) {
+          last = e;
+          if (!/429|RESOURCE_EXHAUSTED|404|NOT_FOUND|503|UNAVAILABLE|timed out|not supported/i.test(String(e.message))) throw e;
+          console.warn(`[llm] gemini model ${model} skipped:`, String(e.message).slice(0, 140));
+        }
+      }
+      throw last;
     },
   },
   github: {
@@ -85,7 +98,7 @@ export async function askJson<T>(prompt: string, images: Img[] = []): Promise<T>
       try { return extractJson<T>(await p.run(prompt, images)); }
       catch (e: any) {
         console.warn(`[llm] ${name} failed (try ${attempt}):`, e.message);
-        if (attempt < 3 && Date.now() < deadline && /503|429|UNAVAILABLE|high demand/i.test(e.message)) {
+        if (attempt < 3 && Date.now() < deadline && /503|UNAVAILABLE|high demand/i.test(e.message)) {
           await new Promise((r) => setTimeout(r, 2000 * attempt));
           continue;
         }
